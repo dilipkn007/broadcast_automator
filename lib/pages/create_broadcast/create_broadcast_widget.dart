@@ -425,8 +425,13 @@ class _CreateBroadcastWidgetState extends State<CreateBroadcastWidget> {
   void _openQuickPaste() {
     showQuickPasteSheet(
       context,
-      onContactsPasted: (contacts) {
-        _appendContacts(contacts, 'Quick Paste');
+      existingCustomColumns: List<String>.from(_customColumns),
+      onContactsPasted: (contacts, columns) {
+        _appendContacts(
+          contacts,
+          'Quick Paste',
+          newColumns: columns.isNotEmpty ? columns : null,
+        );
       },
     );
   }

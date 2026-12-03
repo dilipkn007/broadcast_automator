@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:broadcast_automator/components/share_report_sheet.dart';
 import 'package:broadcast_automator/services/native_bridge.dart';
 
 void main() {
@@ -89,6 +90,130 @@ Bob | +1 (555) 123-4567
       final contacts = parseRawTextContacts(input);
       expect(contacts.length, equals(1));
       expect(contacts[0], equals({'name': 'Valid', 'phone': '9876543210'}));
+    });
+
+    test('extracts 3rd column from space-separated and mixed tab/space clipboard text', () {
+      const input = '''
+Keerthan Hitesh(Bhuvan)\t9380421337\t18
+Eranna\t9148285978\t26
+Shubham 8604633451\t27
+Dilip 9019820651 25
+Sai Praneeth 8639396199 27
+''';
+      final parsed = parseRawTextContactsWithColumns(input);
+      expect(parsed.customColumns, equals(['Column 3']));
+      expect(parsed.contacts.length, equals(5));
+      expect(parsed.contacts[0], equals({
+        'name': 'Keerthan Hitesh(Bhuvan)',
+        'phone': '9380421337',
+        'extra_fields': {'Column 3': '18'},
+      }));
+      expect(parsed.contacts[1], equals({
+        'name': 'Eranna',
+        'phone': '9148285978',
+        'extra_fields': {'Column 3': '26'},
+      }));
+      expect(parsed.contacts[2], equals({
+        'name': 'Shubham',
+        'phone': '8604633451',
+        'extra_fields': {'Column 3': '27'},
+      }));
+      expect(parsed.contacts[3], equals({
+        'name': 'Dilip',
+        'phone': '9019820651',
+        'extra_fields': {'Column 3': '25'},
+      }));
+      expect(parsed.contacts[4], equals({
+        'name': 'Sai Praneeth',
+        'phone': '8639396199',
+        'extra_fields': {'Column 3': '27'},
+      }));
+    });
+
+    test('populates existing custom columns and explicit headers for 3rd column', () {
+      const input = 'Dilip 9019820651 25\nVinoth +91 74064 04556 24';
+      final withExisting = parseRawTextContactsWithColumns(
+        input,
+        existingCustomColumns: ['Rounds'],
+      );
+      expect(withExisting.customColumns, equals(['Rounds']));
+      expect(withExisting.contacts[0]['extra_fields'], equals({'Rounds': '25'}));
+      expect(withExisting.contacts[1]['phone'], equals('+917406404556'));
+      expect(withExisting.contacts[1]['extra_fields'], equals({'Rounds': '24'}));
+
+      const withHeaderInput = 'Name\tPhone\tAge\nAlice\t9876543210\t30';
+      final withHeader = parseRawTextContactsWithColumns(withHeaderInput);
+      expect(withHeader.customColumns, equals(['Age']));
+      expect(withHeader.contacts[0], equals({
+        'name': 'Alice',
+        'phone': '9876543210',
+        'extra_fields': {'Age': '30'},
+      }));
+    });
+  });
+
+  group('Final Report Export Formatting', () {
+    test('buildBroadcastReportText formats plain text and WhatsApp markdown', () {
+      final contacts = [
+        {'name': 'Alice', 'phone': '919876543210', 'status': 'Sent'},
+        {'name': 'Bob', 'phone': '919876543211', 'status': 'Failed'},
+      ];
+
+      final plain = buildBroadcastReportText(
+        campaignName: 'Weekly Update',
+        durationText: '1m 20s',
+        total: 2,
+        sent: 1,
+        failed: 1,
+        skipped: 0,
+        contacts: contacts,
+        whatsappFormat: false,
+        dateLabel: '03 Dec 2026',
+      );
+      expect(plain, contains('Broadcast Report: Weekly Update'));
+      expect(plain, contains('1. Alice (919876543210) - Sent'));
+      expect(plain, contains('2. Bob (919876543211) - Failed'));
+
+      final wa = buildBroadcastReportText(
+        campaignName: 'Weekly Update',
+        durationText: '1m 20s',
+        total: 2,
+        sent: 1,
+        failed: 1,
+        skipped: 0,
+        contacts: contacts,
+        whatsappFormat: true,
+        dateLabel: '03 Dec 2026',
+      );
+      expect(wa, contains('*Broadcast Report: Weekly Update*'));
+      expect(wa, contains('✅ Alice (919876543210) — Sent'));
+      expect(wa, contains('❌ Bob (919876543211) — Failed'));
+    });
+
+    test('buildBroadcastExcelData includes custom columns and summary rows', () {
+      final contacts = [
+        {
+          'name': 'Dilip',
+          'phone': '919019820651',
+          'status': 'Sent',
+          'extra_fields': {'Rounds': '25'},
+        },
+      ];
+      final excel = buildBroadcastExcelData(
+        campaignName: 'Japa Report',
+        durationText: '30s',
+        total: 1,
+        sent: 1,
+        failed: 0,
+        skipped: 0,
+        contacts: contacts,
+        customColumns: ['Rounds'],
+        messageBody: 'Hare Krishna {{Name}}',
+        dateLabel: '03 Dec 2026',
+      );
+      expect(excel.contactHeaders, equals(['#', 'Name', 'Phone', 'Status', 'Rounds']));
+      expect(excel.contactRows.first, equals(['1', 'Dilip', '919019820651', 'Sent', '25']));
+      expect(excel.summaryRows.first, equals(['Campaign Name', 'Japa Report']));
     });
   });
 }

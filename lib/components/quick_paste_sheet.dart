@@ -8,20 +8,28 @@ import '/services/native_bridge.dart';
 /// from WhatsApp, Notes, or Excel and automatically parse contacts.
 Future<void> showQuickPasteSheet(
   BuildContext context, {
-  required Function(List<Map<String, String>>) onContactsPasted,
+  List<String> existingCustomColumns = const [],
+  required Function(List<Map<String, dynamic>> contacts, List<String> customColumns) onContactsPasted,
 }) {
   return showModalBottomSheet(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (ctx) => _QuickPasteSheet(onContactsPasted: onContactsPasted),
+    builder: (ctx) => _QuickPasteSheet(
+      existingCustomColumns: existingCustomColumns,
+      onContactsPasted: onContactsPasted,
+    ),
   );
 }
 
 class _QuickPasteSheet extends StatefulWidget {
-  const _QuickPasteSheet({required this.onContactsPasted});
+  const _QuickPasteSheet({
+    required this.existingCustomColumns,
+    required this.onContactsPasted,
+  });
 
-  final Function(List<Map<String, String>>) onContactsPasted;
+  final List<String> existingCustomColumns;
+  final Function(List<Map<String, dynamic>> contacts, List<String> customColumns) onContactsPasted;
 
   @override
   State<_QuickPasteSheet> createState() => _QuickPasteSheetState();
@@ -29,7 +37,9 @@ class _QuickPasteSheet extends StatefulWidget {
 
 class _QuickPasteSheetState extends State<_QuickPasteSheet> {
   final _controller = TextEditingController();
-  List<Map<String, String>> _parsedContacts = [];
+  List<Map<String, dynamic>> _parsedContacts = [];
+  List<String> _detectedColumns = [];
+  final Map<String, String> _renamedColumns = {};
 
   @override
   void dispose() {
@@ -38,9 +48,88 @@ class _QuickPasteSheetState extends State<_QuickPasteSheet> {
   }
 
   void _onTextChanged(String text) {
+    final parsed = parseRawTextContactsWithColumns(
+      text,
+      existingCustomColumns: widget.existingCustomColumns,
+    );
+    final resolvedColumns = parsed.customColumns
+        .map((c) => _renamedColumns[c] ?? c)
+        .toList();
+    final remappedContacts = parsed.contacts.map((c) {
+      final rawExtras = c['extra_fields'] as Map<String, String>? ?? const {};
+      final newExtras = <String, String>{};
+      rawExtras.forEach((k, v) {
+        newExtras[_renamedColumns[k] ?? k] = v;
+      });
+      return {
+        'name': c['name'],
+        'phone': c['phone'],
+        'extra_fields': newExtras,
+      };
+    }).toList();
+
     setState(() {
-      _parsedContacts = parseRawTextContacts(text);
+      _parsedContacts = remappedContacts;
+      _detectedColumns = resolvedColumns;
     });
+  }
+
+  Future<void> _renameColumn(int index) async {
+    final oldName = _detectedColumns[index];
+    final controller = TextEditingController(text: oldName);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: FlutterFlowTheme.of(context).secondaryBackground,
+        title: Text(
+          'Rename Column',
+          style: FlutterFlowTheme.of(context).titleMedium,
+        ),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          textCapitalization: TextCapitalization.words,
+          decoration: InputDecoration(
+            hintText: 'e.g. Age, Rounds, City',
+            hintStyle: FlutterFlowTheme.of(context).bodySmall,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(
+              'Cancel',
+              style: TextStyle(color: FlutterFlowTheme.of(context).secondaryText),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(ctx).pop(controller.text.trim()),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: FlutterFlowTheme.of(context).primary,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+
+    if (newName == null) return;
+    final cleanName = newName.replaceAll(RegExp(r'[{}]'), '').trim();
+    if (cleanName.isEmpty || cleanName == oldName) return;
+    final lower = cleanName.toLowerCase();
+    if (lower == 'name' || lower == 'phone' || lower == 'number') return;
+    if (_detectedColumns.any((c) => c != oldName && c.toLowerCase() == lower)) return;
+
+    // Track original auto-name -> renamed name so typing updates keep the rename
+    final originalKey = _renamedColumns.entries
+            .where((e) => e.value == oldName)
+            .map((e) => e.key)
+            .firstOrNull ??
+        oldName;
+    _renamedColumns[originalKey] = cleanName;
+    _onTextChanged(_controller.text);
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -53,7 +142,7 @@ class _QuickPasteSheetState extends State<_QuickPasteSheet> {
 
   void _confirmImport() {
     if (_parsedContacts.isEmpty) return;
-    widget.onContactsPasted(_parsedContacts);
+    widget.onContactsPasted(_parsedContacts, _detectedColumns);
     Navigator.of(context).pop();
   }
 
@@ -221,22 +310,32 @@ class _QuickPasteSheetState extends State<_QuickPasteSheet> {
                       child: Row(
                         children: [
                           for (final c in _parsedContacts.take(5))
-                            Container(
-                              margin: const EdgeInsets.only(right: 6.0),
-                              padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 3.0),
-                              decoration: BoxDecoration(
-                                color: theme.secondaryBackground,
-                                borderRadius: BorderRadius.circular(6.0),
-                                border: Border.all(color: theme.alternate),
-                              ),
-                              child: Text(
-                                c['name']!.isNotEmpty
-                                    ? '${c['name']} (${c['phone']})'
-                                    : c['phone']!,
-                                style: theme.bodySmall.override(
-                                  fontSize: 11.0,
-                                ),
-                              ),
+                            Builder(
+                              builder: (context) {
+                                final name = (c['name']?.toString() ?? '').trim();
+                                final phone = (c['phone']?.toString() ?? '').trim();
+                                final extras = (c['extra_fields'] as Map<String, String>?)?.values
+                                        .where((v) => v.isNotEmpty)
+                                        .join(' • ') ??
+                                    '';
+                                final base = name.isNotEmpty ? '$name ($phone)' : phone;
+                                final label = extras.isNotEmpty ? '$base • $extras' : base;
+                                return Container(
+                                  margin: const EdgeInsets.only(right: 6.0),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 3.0),
+                                  decoration: BoxDecoration(
+                                    color: theme.secondaryBackground,
+                                    borderRadius: BorderRadius.circular(6.0),
+                                    border: Border.all(color: theme.alternate),
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: theme.bodySmall.override(
+                                      fontSize: 11.0,
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                           if (_parsedContacts.length > 5)
                             Text(
@@ -249,6 +348,52 @@ class _QuickPasteSheetState extends State<_QuickPasteSheet> {
                         ],
                       ),
                     ),
+                    if (_detectedColumns.isNotEmpty) ...[
+                      const SizedBox(height: 8.0),
+                      Wrap(
+                        spacing: 6.0,
+                        runSpacing: 4.0,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Extra columns:',
+                            style: theme.bodySmall.override(
+                              fontSize: 11.0,
+                              color: theme.secondaryText,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          for (var i = 0; i < _detectedColumns.length; i++)
+                            InkWell(
+                              onTap: () => _renameColumn(i),
+                              borderRadius: BorderRadius.circular(6.0),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7.0, vertical: 2.0),
+                                decoration: BoxDecoration(
+                                  color: theme.secondaryBackground,
+                                  borderRadius: BorderRadius.circular(6.0),
+                                  border: Border.all(color: theme.primary.withOpacity(0.4)),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      _detectedColumns[i],
+                                      style: theme.bodySmall.override(
+                                        fontSize: 11.0,
+                                        color: theme.primary,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4.0),
+                                    Icon(Icons.edit_rounded, size: 11.0, color: theme.primary),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

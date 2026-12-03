@@ -2,6 +2,7 @@ import '/backend/backend.dart';
 import '/components/button/button_widget.dart';
 import '/components/create_campaign_from_history_sheet.dart';
 import '/components/report_stat_card/report_stat_card_widget.dart';
+import '/components/share_report_sheet.dart';
 import '/flutter_flow/flutter_flow_theme.dart';
 import '/flutter_flow/flutter_flow_util.dart';
 import '/services/native_bridge.dart';
@@ -252,12 +253,15 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
   void _openDetailedReportModal({
     required BuildContext context,
     required String campaignId,
+    required String campaignName,
+    required String durationText,
     required List<Map<String, dynamic>> contacts,
     required int total,
     required int sent,
     required int failed,
     required int skipped,
     required String messageBody,
+    List<String> customColumns = const [],
   }) {
     showModalBottomSheet(
       context: context,
@@ -266,12 +270,15 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
       builder: (ctx) {
         return _DetailedReportSheet(
           campaignId: campaignId,
+          campaignName: campaignName,
+          durationText: durationText,
           contacts: contacts,
           total: total,
           sent: sent,
           failed: failed,
           skipped: skipped,
           messageBody: messageBody,
+          customColumns: customColumns,
           onRetryFailed: (failedList) => _retryFailedBroadcast(failedList),
         );
       },
@@ -718,6 +725,10 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
                                           _openDetailedReportModal(
                                             context: context,
                                             campaignId: _resolvedCampaignId,
+                                            campaignName:
+                                                _campaignRecord?.name ??
+                                                    (_nativeReport?['campaignName']?.toString() ?? ''),
+                                            durationText: durationText,
                                             contacts: unifiedContacts,
                                             total: total,
                                             sent: sent,
@@ -725,6 +736,9 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
                                             skipped: skipped,
                                             messageBody:
                                                 _campaignRecord?.messageBody ?? '',
+                                            customColumns:
+                                                _campaignRecord?.customColumns ??
+                                                    const [],
                                           );
                                         },
                                         child: wrapWithModel(
@@ -741,6 +755,55 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
                                             iconPresent: true,
                                             iconEndPresent: false,
                                             content: 'View Detailed Report',
+                                            variant: 'outline',
+                                            size: 'large',
+                                            fullWidth: true,
+                                            loading: false,
+                                            disabled: false,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 14.0),
+
+                                      // Share Report (WhatsApp / Text / Excel) Button
+                                      InkWell(
+                                        splashColor: Colors.transparent,
+                                        focusColor: Colors.transparent,
+                                        hoverColor: Colors.transparent,
+                                        highlightColor: Colors.transparent,
+                                        onTap: () {
+                                          showShareReportSheet(
+                                            context,
+                                            campaignName:
+                                                _campaignRecord?.name ??
+                                                    (_nativeReport?['campaignName']?.toString() ?? ''),
+                                            durationText: durationText,
+                                            total: total,
+                                            sent: sent,
+                                            failed: failed,
+                                            skipped: skipped,
+                                            contacts: unifiedContacts,
+                                            customColumns:
+                                                _campaignRecord?.customColumns ??
+                                                    const [],
+                                            messageBody:
+                                                _campaignRecord?.messageBody ?? '',
+                                          );
+                                        },
+                                        child: wrapWithModel(
+                                          model: _model.shareButtonModel,
+                                          updateCallback: () =>
+                                              safeSetState(() {}),
+                                          child: ButtonWidget(
+                                            icon: Icon(
+                                              Icons.share_rounded,
+                                              color: FlutterFlowTheme.of(context)
+                                                  .primaryText,
+                                              size: 20.0,
+                                            ),
+                                            iconPresent: true,
+                                            iconEndPresent: false,
+                                            content: 'Share Report (Text / WhatsApp / Excel)',
                                             variant: 'outline',
                                             size: 'large',
                                             fullWidth: true,
@@ -884,22 +947,28 @@ class _CampaignCompletedWidgetState extends State<CampaignCompletedWidget>
 class _DetailedReportSheet extends StatefulWidget {
   const _DetailedReportSheet({
     required this.campaignId,
+    this.campaignName = '',
+    this.durationText = '',
     required this.contacts,
     required this.total,
     required this.sent,
     required this.failed,
     required this.skipped,
     this.messageBody = '',
+    this.customColumns = const [],
     this.onRetryFailed,
   });
 
   final String campaignId;
+  final String campaignName;
+  final String durationText;
   final List<Map<String, dynamic>> contacts;
   final int total;
   final int sent;
   final int failed;
   final int skipped;
   final String messageBody;
+  final List<String> customColumns;
   final void Function(List<Map<String, dynamic>> failedContacts)? onRetryFailed;
 
   @override
@@ -1103,9 +1172,32 @@ class _DetailedReportSheetState extends State<_DetailedReportSheet> {
                     ),
                   ],
                 ),
-                IconButton(
-                  icon: Icon(Icons.close_rounded, color: theme.secondaryText),
-                  onPressed: () => Navigator.of(context).pop(),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Share Report',
+                      icon: Icon(Icons.share_rounded, color: theme.primary),
+                      onPressed: () {
+                        showShareReportSheet(
+                          context,
+                          campaignName: widget.campaignName,
+                          durationText: widget.durationText,
+                          total: totalCount,
+                          sent: sentCount,
+                          failed: failedCount,
+                          skipped: skippedCount,
+                          contacts: _sheetContacts,
+                          customColumns: widget.customColumns,
+                          messageBody: widget.messageBody,
+                        );
+                      },
+                    ),
+                    IconButton(
+                      icon: Icon(Icons.close_rounded, color: theme.secondaryText),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
                 ),
               ],
             ),

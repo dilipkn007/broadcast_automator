@@ -43,6 +43,24 @@ Future<void> showSelectHistoricalCampaignSheet(
   );
 }
 
+/// Shows a bottom sheet to pick any past broadcast and reuse its message content.
+Future<void> showSelectPastMessageSheet(
+  BuildContext context, {
+  String? excludeCampaignId,
+  required Function(CampaignsRecord campaign) onMessageSelected,
+}) async {
+  await showModalBottomSheet(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => _SelectHistoricalCampaignModal(
+      messageSelectionMode: true,
+      excludeCampaignId: excludeCampaignId,
+      onCampaignSelected: onMessageSelected,
+    ),
+  );
+}
+
 class _CreateCampaignFromHistoryModal extends StatefulWidget {
   const _CreateCampaignFromHistoryModal({
     required this.sourceCampaignId,
@@ -68,6 +86,9 @@ class _CreateCampaignFromHistoryModalState
 
   List<Map<String, dynamic>> _allContacts = [];
   String _campaignName = '';
+  String _sourceMessageBody = '';
+  List<String> _sourceCustomColumns = [];
+  bool _reuseMessage = false;
 
   @override
   void initState() {
@@ -87,7 +108,29 @@ class _CreateCampaignFromHistoryModalState
     super.dispose();
   }
 
+  Future<void> _loadSourceCampaignMeta() async {
+    try {
+      final cDoc =
+          await CampaignsRecord.getDocumentOnce(widget.sourceCampaignId);
+      if (cDoc == null || !mounted) return;
+      setState(() {
+        if (_campaignName.isEmpty) {
+          _campaignName = cDoc.name;
+          if (_nameController.text == 'New Broadcast List' &&
+              _campaignName.isNotEmpty) {
+            _nameController.text = '${cDoc.name} (Follow-up)';
+          }
+        }
+        _sourceMessageBody = cDoc.messageBody;
+        _sourceCustomColumns = List<String>.from(cDoc.customColumns);
+      });
+    } catch (_) {}
+  }
+
   Future<void> _initContacts() async {
+    await _loadSourceCampaignMeta();
+    if (!mounted) return;
+
     if (widget.preloadedContacts != null &&
         widget.preloadedContacts!.isNotEmpty) {
       final seen = <String>{};
@@ -118,17 +161,6 @@ class _CreateCampaignFromHistoryModalState
     }
 
     try {
-      if (_campaignName.isEmpty) {
-        final cDoc =
-            await CampaignsRecord.getDocumentOnce(widget.sourceCampaignId);
-        if (cDoc != null) {
-          _campaignName = cDoc.name;
-          if (_nameController.text == 'New Broadcast List') {
-            _nameController.text = '${cDoc.name} (Follow-up)';
-          }
-        }
-      }
-
       final cList = await queryContactsRecordOnce(
         queryBuilder: (q) =>
             q.where('campaign_id', isEqualTo: widget.sourceCampaignId),
@@ -146,6 +178,7 @@ class _CreateCampaignFromHistoryModalState
           'name': c.name.isEmpty ? 'Unknown' : c.name,
           'phone': norm.isNotEmpty ? norm : c.phone,
           'status': c.status.isEmpty ? 'Pending' : c.status,
+          'extra_fields': c.extraFields,
         });
       }
       unique.sort((a, b) {
@@ -208,12 +241,13 @@ class _CreateCampaignFromHistoryModalState
             contactCount: contactsToUse.length,
             createdAt: DateTime.now().toIso8601String(),
             status: 'Ready',
-            messageBody: '',
+            messageBody: _reuseMessage ? _sourceMessageBody : '',
             delaySeconds: 6,
             randomizeDelay: true,
             skipInvalid: true,
             autoRetry: false,
             currentIndex: 0,
+            customColumns: _sourceCustomColumns,
           ))
           .select()
           .single();
@@ -586,7 +620,71 @@ class _CreateCampaignFromHistoryModalState
                               ),
                             ),
                     ),
-                    const SizedBox(height: 24.0),
+                    const SizedBox(height: 16.0),
+
+                    if (_sourceMessageBody.trim().isNotEmpty) ...[
+                      InkWell(
+                        borderRadius: BorderRadius.circular(14.0),
+                        onTap: () => setState(() => _reuseMessage = !_reuseMessage),
+                        child: Container(
+                          padding: const EdgeInsets.all(12.0),
+                          decoration: BoxDecoration(
+                            color: _reuseMessage
+                                ? theme.primary.withOpacity(0.08)
+                                : theme.surfaceVariant,
+                            borderRadius: BorderRadius.circular(14.0),
+                            border: Border.all(
+                              color: _reuseMessage
+                                  ? theme.primary.withOpacity(0.5)
+                                  : theme.alternate,
+                              width: 1.0,
+                            ),
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Checkbox(
+                                value: _reuseMessage,
+                                activeColor: theme.primary,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                visualDensity: VisualDensity.compact,
+                                onChanged: (val) => setState(
+                                    () => _reuseMessage = val ?? false),
+                              ),
+                              const SizedBox(width: 6.0),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Also reuse message content',
+                                      style: GoogleFonts.plusJakartaSans(
+                                        color: theme.primaryText,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3.0),
+                                    Text(
+                                      _sourceMessageBody.trim(),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: GoogleFonts.inter(
+                                        color: theme.secondaryText,
+                                        fontSize: 12.0,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 18.0),
+                    ] else
+                      const SizedBox(height: 8.0),
 
                     // Primary Action: Create Campaign Now
                     SizedBox(
@@ -675,9 +773,13 @@ class _CreateCampaignFromHistoryModalState
 class _SelectHistoricalCampaignModal extends StatefulWidget {
   const _SelectHistoricalCampaignModal({
     required this.onCampaignSelected,
+    this.messageSelectionMode = false,
+    this.excludeCampaignId,
   });
 
   final Function(CampaignsRecord campaign) onCampaignSelected;
+  final bool messageSelectionMode;
+  final String? excludeCampaignId;
 
   @override
   State<_SelectHistoricalCampaignModal> createState() =>
@@ -688,11 +790,19 @@ class _SelectHistoricalCampaignModalState
     extends State<_SelectHistoricalCampaignModal> {
   bool _loading = true;
   List<CampaignsRecord> _campaigns = [];
+  String _searchQuery = '';
+  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
     _loadCampaigns();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   DateTime? _parseDate(String raw) {
@@ -721,8 +831,18 @@ class _SelectHistoricalCampaignModalState
       final list = await queryCampaignsRecordOnce(
         queryBuilder: (q) => q.orderBy('created_at', descending: true),
       );
-      final sorted = List<CampaignsRecord>.from(list);
-      sorted.sort((a, b) {
+      final filtered = list.where((c) {
+        if (widget.excludeCampaignId != null &&
+            widget.excludeCampaignId!.isNotEmpty &&
+            c.id == widget.excludeCampaignId) {
+          return false;
+        }
+        if (widget.messageSelectionMode && c.messageBody.trim().isEmpty) {
+          return false;
+        }
+        return true;
+      }).toList();
+      filtered.sort((a, b) {
         final dateA = _parseDate(a.createdAt);
         final dateB = _parseDate(b.createdAt);
         if (dateA != null && dateB != null) {
@@ -737,7 +857,7 @@ class _SelectHistoricalCampaignModalState
       });
       if (!mounted) return;
       setState(() {
-        _campaigns = sorted;
+        _campaigns = filtered;
         _loading = false;
       });
     } catch (_) {
@@ -749,6 +869,13 @@ class _SelectHistoricalCampaignModalState
   @override
   Widget build(BuildContext context) {
     final theme = FlutterFlowTheme.of(context);
+    final displayed = _searchQuery.isEmpty
+        ? _campaigns
+        : _campaigns.where((c) {
+            final q = _searchQuery.toLowerCase();
+            return c.name.toLowerCase().contains(q) ||
+                c.messageBody.toLowerCase().contains(q);
+          }).toList();
 
     return Container(
       constraints: BoxConstraints(
@@ -794,7 +921,9 @@ class _SelectHistoricalCampaignModalState
                       borderRadius: BorderRadius.circular(10.0),
                     ),
                     child: Icon(
-                      Icons.history_rounded,
+                      widget.messageSelectionMode
+                          ? Icons.chat_bubble_outline_rounded
+                          : Icons.history_rounded,
                       color: theme.primary,
                       size: 22.0,
                     ),
@@ -805,7 +934,9 @@ class _SelectHistoricalCampaignModalState
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Import from Past Campaign',
+                          widget.messageSelectionMode
+                              ? 'Reuse Past Message'
+                              : 'Import from Past Campaign',
                           style: GoogleFonts.plusJakartaSans(
                             color: theme.primaryText,
                             fontSize: 16.5,
@@ -813,7 +944,9 @@ class _SelectHistoricalCampaignModalState
                           ),
                         ),
                         Text(
-                          'Select any historical campaign to load its contacts',
+                          widget.messageSelectionMode
+                              ? 'Select a previous broadcast to copy its message content'
+                              : 'Select any historical campaign to load its contacts',
                           style: GoogleFonts.inter(
                             color: theme.secondaryText,
                             fontSize: 12.0,
@@ -833,19 +966,75 @@ class _SelectHistoricalCampaignModalState
                 ],
               ),
             ),
+            if (!_loading && _campaigns.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16.0, 0.0, 16.0, 12.0),
+                child: Container(
+                  height: 42.0,
+                  decoration: BoxDecoration(
+                    color: theme.surfaceVariant,
+                    borderRadius: BorderRadius.circular(12.0),
+                    border: Border.all(color: theme.alternate, width: 1.0),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 12.0),
+                  child: Row(
+                    children: [
+                      Icon(Icons.search_rounded,
+                          color: theme.secondaryText, size: 18.0),
+                      const SizedBox(width: 8.0),
+                      Expanded(
+                        child: TextField(
+                          controller: _searchController,
+                          onChanged: (v) =>
+                              setState(() => _searchQuery = v.trim()),
+                          style: GoogleFonts.inter(
+                            color: theme.primaryText,
+                            fontSize: 13.5,
+                          ),
+                          decoration: InputDecoration(
+                            hintText: widget.messageSelectionMode
+                                ? 'Search by campaign or message text...'
+                                : 'Search campaigns...',
+                            hintStyle: GoogleFonts.inter(
+                              color: theme.secondaryText,
+                              fontSize: 13.0,
+                            ),
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
+                        ),
+                      ),
+                      if (_searchQuery.isNotEmpty)
+                        GestureDetector(
+                          onTap: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
+                          },
+                          child: Icon(Icons.clear_rounded,
+                              color: theme.secondaryText, size: 16.0),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
             const Divider(height: 1.0),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 48.0),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_campaigns.isEmpty)
+            else if (displayed.isEmpty)
               Padding(
                 padding: const EdgeInsets.symmetric(
                     vertical: 48.0, horizontal: 24.0),
                 child: Center(
                   child: Text(
-                    'No historical campaigns found yet.',
+                    widget.messageSelectionMode
+                        ? (_campaigns.isEmpty
+                            ? 'No past broadcasts with saved messages found yet.'
+                            : 'No matching past messages found.')
+                        : 'No historical campaigns found yet.',
                     textAlign: TextAlign.center,
                     style: GoogleFonts.inter(
                       color: theme.secondaryText,
@@ -859,10 +1048,10 @@ class _SelectHistoricalCampaignModalState
                 child: ListView.separated(
                   shrinkWrap: true,
                   padding: const EdgeInsets.all(16.0),
-                  itemCount: _campaigns.length,
+                  itemCount: displayed.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 10.0),
                   itemBuilder: (context, idx) {
-                    final c = _campaigns[idx];
+                    final c = displayed[idx];
                     final isCompleted =
                         c.status.trim().toLowerCase() == 'completed';
 
@@ -882,92 +1071,123 @@ class _SelectHistoricalCampaignModalState
                             width: 1.0,
                           ),
                         ),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Container(
-                              width: 38.0,
-                              height: 38.0,
-                              decoration: BoxDecoration(
-                                color: isCompleted
-                                    ? theme.success.withOpacity(0.12)
-                                    : theme.primary.withOpacity(0.10),
-                                borderRadius: BorderRadius.circular(10.0),
-                              ),
-                              child: Icon(
-                                isCompleted
-                                    ? Icons.task_alt_rounded
-                                    : Icons.campaign_rounded,
-                                color: isCompleted
-                                    ? theme.success
-                                    : theme.primary,
-                                size: 20.0,
-                              ),
-                            ),
-                            const SizedBox(width: 12.0),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    c.name.isEmpty ? 'Untitled' : c.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: GoogleFonts.plusJakartaSans(
-                                      color: theme.primaryText,
-                                      fontSize: 14.5,
+                            Row(
+                              children: [
+                                Container(
+                                  width: 38.0,
+                                  height: 38.0,
+                                  decoration: BoxDecoration(
+                                    color: isCompleted
+                                        ? theme.success.withOpacity(0.12)
+                                        : theme.primary.withOpacity(0.10),
+                                    borderRadius: BorderRadius.circular(10.0),
+                                  ),
+                                  child: Icon(
+                                    isCompleted
+                                        ? Icons.task_alt_rounded
+                                        : Icons.campaign_rounded,
+                                    color: isCompleted
+                                        ? theme.success
+                                        : theme.primary,
+                                    size: 20.0,
+                                  ),
+                                ),
+                                const SizedBox(width: 12.0),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        c.name.isEmpty ? 'Untitled' : c.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: GoogleFonts.plusJakartaSans(
+                                          color: theme.primaryText,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2.0),
+                                      Row(
+                                        children: [
+                                          Text(
+                                            '${c.contactCount} contacts',
+                                            style: GoogleFonts.inter(
+                                              color: theme.secondaryText,
+                                              fontSize: 12.0,
+                                            ),
+                                          ),
+                                          if (c.createdAt.isNotEmpty) ...[
+                                            Text(
+                                              ' • ${_formatDate(c.createdAt)}',
+                                              style: GoogleFonts.inter(
+                                                color: theme.secondaryText,
+                                                fontSize: 12.0,
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8.0, vertical: 4.0),
+                                  decoration: BoxDecoration(
+                                    color: isCompleted
+                                        ? theme.success.withOpacity(0.12)
+                                        : theme.primary.withOpacity(0.12),
+                                    borderRadius: BorderRadius.circular(8.0),
+                                  ),
+                                  child: Text(
+                                    c.status.isNotEmpty ? c.status : 'Ready',
+                                    style: GoogleFonts.inter(
+                                      color: isCompleted
+                                          ? theme.success
+                                          : theme.primary,
+                                      fontSize: 11.0,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
-                                  const SizedBox(height: 2.0),
-                                  Row(
-                                    children: [
-                                      Text(
-                                        '${c.contactCount} contacts',
-                                        style: GoogleFonts.inter(
-                                          color: theme.secondaryText,
-                                          fontSize: 12.0,
-                                        ),
-                                      ),
-                                      if (c.createdAt.isNotEmpty) ...[
-                                        Text(
-                                          ' • ${_formatDate(c.createdAt)}',
-                                          style: GoogleFonts.inter(
-                                            color: theme.secondaryText,
-                                            fontSize: 12.0,
-                                          ),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ],
-                              ),
+                                ),
+                                const SizedBox(width: 6.0),
+                                Icon(
+                                  Icons.arrow_forward_ios_rounded,
+                                  size: 14.0,
+                                  color: theme.secondaryText,
+                                ),
+                              ],
                             ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 8.0, vertical: 4.0),
-                              decoration: BoxDecoration(
-                                color: isCompleted
-                                    ? theme.success.withOpacity(0.12)
-                                    : theme.primary.withOpacity(0.12),
-                                borderRadius: BorderRadius.circular(8.0),
-                              ),
-                              child: Text(
-                                c.status.isNotEmpty ? c.status : 'Ready',
-                                style: GoogleFonts.inter(
-                                  color: isCompleted
-                                      ? theme.success
-                                      : theme.primary,
-                                  fontSize: 11.0,
-                                  fontWeight: FontWeight.w600,
+                            if (widget.messageSelectionMode &&
+                                c.messageBody.trim().isNotEmpty) ...[
+                              const SizedBox(height: 10.0),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(10.0),
+                                decoration: BoxDecoration(
+                                  color: theme.secondaryBackground,
+                                  borderRadius: BorderRadius.circular(10.0),
+                                  border: Border.all(
+                                    color: theme.alternate.withOpacity(0.7),
+                                  ),
+                                ),
+                                child: Text(
+                                  c.messageBody.trim(),
+                                  maxLines: 3,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: GoogleFonts.inter(
+                                    color: theme.primaryText,
+                                    fontSize: 12.5,
+                                    height: 1.35,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(width: 6.0),
-                            Icon(
-                              Icons.arrow_forward_ios_rounded,
-                              size: 14.0,
-                              color: theme.secondaryText,
-                            ),
+                            ],
                           ],
                         ),
                       ),

@@ -25,6 +25,8 @@ class CampaignCompletedModel extends FlutterFlowModel<CampaignCompletedWidget> {
   late ButtonModel buttonModel4;
   // Model for Retry Button.
   late ButtonModel retryButtonModel;
+  // Model for Share Report Button.
+  late ButtonModel shareButtonModel;
 
   @override
   void initState(BuildContext context) {
@@ -37,6 +39,7 @@ class CampaignCompletedModel extends FlutterFlowModel<CampaignCompletedWidget> {
     buttonModel3 = createModel(context, () => ButtonModel());
     buttonModel4 = createModel(context, () => ButtonModel());
     retryButtonModel = createModel(context, () => ButtonModel());
+    shareButtonModel = createModel(context, () => ButtonModel());
   }
 
   @override
@@ -50,5 +53,6 @@ class CampaignCompletedModel extends FlutterFlowModel<CampaignCompletedWidget> {
     buttonModel3.dispose();
     buttonModel4.dispose();
     retryButtonModel.dispose();
+    shareButtonModel.dispose();
   }
 }

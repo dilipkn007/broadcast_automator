@@ -1,6 +1,7 @@
 package com.makhanchor.broadcastautomator
 
 import android.Manifest
+import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,13 +13,17 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.URLDecoder
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -205,6 +210,15 @@ class MainActivity : FlutterActivity() {
                         val message = call.argument<String>("message") ?: ""
                         val contactId = call.argument<String>("contactId") ?: ""
                         handleOpenManualWhatsAppChat(phone, message, contactId, result)
+                    }
+                    "shareReportText" -> {
+                        val text = call.argument<String>("text") ?: ""
+                        val subject = call.argument<String>("subject") ?: "Broadcast Report"
+                        val target = call.argument<String>("target") ?: ""
+                        handleShareReportText(text, subject, target, result)
+                    }
+                    "shareReportExcel" -> {
+                        handleShareReportExcel(call, result)
                     }
                     else -> result.notImplemented()
                 }
@@ -504,6 +518,10 @@ class MainActivity : FlutterActivity() {
             lower.endsWith(".gif") -> "image/gif"
             lower.endsWith(".webp") -> "image/webp"
             lower.endsWith(".mp4") -> "video/mp4"
+            lower.endsWith(".m4v") -> "video/mp4"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".mkv") -> "video/x-matroska"
+            lower.endsWith(".webm") -> "video/webm"
             lower.endsWith(".3gp") -> "video/3gp"
             lower.endsWith(".mp3") -> "audio/mpeg"
             lower.endsWith(".pdf") -> "application/pdf"
@@ -511,5 +529,226 @@ class MainActivity : FlutterActivity() {
             lower.endsWith(".docx") -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             else -> "application/octet-stream"
         }
+    }
+
+    // ---- Report sharing (Text, WhatsApp, Excel .xlsx) ----
+
+    private fun handleShareReportText(
+        text: String,
+        subject: String,
+        target: String,
+        result: MethodChannel.Result,
+    ) {
+        try {
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, text)
+            }
+            if (target == "whatsapp") {
+                val pkg = WhatsAppAutomationService.whatsAppPackage(this) ?: "com.whatsapp"
+                val waIntent = Intent(baseIntent).apply { setPackage(pkg) }
+                try {
+                    startActivity(waIntent)
+                    result.success(true)
+                    return
+                } catch (_: Exception) {
+                    // Fall through to system share chooser if WhatsApp is not installed.
+                }
+            }
+            startActivity(Intent.createChooser(baseIntent, "Share Report"))
+            result.success(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "shareReportText failed", e)
+            result.error("share_failed", e.message, null)
+        }
+    }
+
+    private fun handleShareReportExcel(call: MethodCall, result: MethodChannel.Result) {
+        try {
+            val rawFileName = call.argument<String>("fileName") ?: "Broadcast_Report.xlsx"
+            val safeName = rawFileName
+                .replace(Regex("[^a-zA-Z0-9._\\-]"), "_")
+                .let { if (it.endsWith(".xlsx", ignoreCase = true)) it else "$it.xlsx" }
+            val subject = call.argument<String>("subject") ?: "Broadcast Report"
+            val target = call.argument<String>("target") ?: ""
+
+            @Suppress("UNCHECKED_CAST")
+            val summaryRows = (call.argument<List<*>>("summaryRows") ?: emptyList<Any>())
+                .mapNotNull { row -> (row as? List<*>)?.map { it?.toString() ?: "" } }
+            @Suppress("UNCHECKED_CAST")
+            val contactHeaders = (call.argument<List<*>>("contactHeaders") ?: emptyList<Any>())
+                .map { it?.toString() ?: "" }
+            @Suppress("UNCHECKED_CAST")
+            val contactRows = (call.argument<List<*>>("contactRows") ?: emptyList<Any>())
+                .mapNotNull { row -> (row as? List<*>)?.map { it?.toString() ?: "" } }
+
+            val reportsDir = File(cacheDir, "reports").apply { mkdirs() }
+            val outFile = File(reportsDir, safeName)
+            writeXlsxWorkbook(
+                outFile = outFile,
+                contactRows = listOf(contactHeaders) + contactRows,
+                summaryRows = listOf(listOf("Metric", "Value")) + summaryRows,
+            )
+
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+            val mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            val baseIntent = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                clipData = ClipData.newUri(contentResolver, safeName, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+            if (target == "whatsapp") {
+                val pkg = WhatsAppAutomationService.whatsAppPackage(this) ?: "com.whatsapp"
+                val waIntent = Intent(baseIntent).apply { setPackage(pkg) }
+                try {
+                    startActivity(waIntent)
+                    result.success(true)
+                    return
+                } catch (_: Exception) {
+                    // Fall back to system chooser
+                }
+            }
+
+            startActivity(Intent.createChooser(baseIntent, "Share Excel Report"))
+            result.success(true)
+        } catch (e: Exception) {
+            Log.e(TAG, "shareReportExcel failed", e)
+            result.error("share_excel_failed", e.message, null)
+        }
+    }
+
+    private fun writeXlsxWorkbook(
+        outFile: File,
+        contactRows: List<List<String>>,
+        summaryRows: List<List<String>>,
+    ) {
+        ZipOutputStream(FileOutputStream(outFile)).use { zip ->
+            fun addEntry(name: String, content: String) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(content.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+
+            addEntry(
+                "[Content_Types].xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>""",
+            )
+
+            addEntry(
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>""",
+            )
+
+            addEntry(
+                "xl/workbook.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Contacts" sheetId="1" r:id="rId1"/>
+    <sheet name="Summary" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>""",
+            )
+
+            addEntry(
+                "xl/_rels/workbook.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>""",
+            )
+
+            addEntry(
+                "xl/styles.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE8F5E9"/></patternFill></fill>
+  </fills>
+  <borders count="1">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+  </borders>
+  <cellStyleXfs count="1">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+  </cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+  </cellXfs>
+</styleSheet>""",
+            )
+
+            addEntry("xl/worksheets/sheet1.xml", buildWorksheetXml(contactRows))
+            addEntry("xl/worksheets/sheet2.xml", buildWorksheetXml(summaryRows))
+        }
+    }
+
+    private fun buildWorksheetXml(rows: List<List<String>>): String {
+        val sb = StringBuilder()
+        sb.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        sb.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+        rows.forEachIndexed { rIdx, row ->
+            val rowNum = rIdx + 1
+            sb.append("""<row r="$rowNum">""")
+            row.forEachIndexed { cIdx, cellVal ->
+                val ref = "${excelColName(cIdx)}$rowNum"
+                val escaped = escapeXmlText(cellVal)
+                val styleAttr = if (rIdx == 0) """ s="1"""" else ""
+                sb.append("""<c r="$ref"$styleAttr t="inlineStr"><is><t xml:space="preserve">$escaped</t></is></c>""")
+            }
+            sb.append("</row>")
+        }
+        sb.append("</sheetData></worksheet>")
+        return sb.toString()
+    }
+
+    private fun excelColName(index: Int): String {
+        var idx = index
+        val sb = StringBuilder()
+        while (idx >= 0) {
+            sb.insert(0, ('A'.code + (idx % 26)).toChar())
+            idx = idx / 26 - 1
+        }
+        return sb.toString()
+    }
+
+    private fun escapeXmlText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw) {
+            val valid = ch == '\t' || ch == '\n' || ch == '\r' || ch.code >= 0x20
+            if (!valid) continue
+            when (ch) {
+                '&' -> sb.append("&amp;")
+                '<' -> sb.append("&lt;")
+                '>' -> sb.append("&gt;")
+                '"' -> sb.append("&quot;")
+                '\'' -> sb.append("&apos;")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 }

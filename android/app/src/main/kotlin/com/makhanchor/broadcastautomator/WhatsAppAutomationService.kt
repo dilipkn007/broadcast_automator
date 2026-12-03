@@ -39,8 +39,12 @@ class WhatsAppAutomationService : AccessibilityService() {
 
         private const val POLL_MS = 400L
         private const val SETTLE_MS = 1200L
-        private const val CONFIRM_MS = 1600L
-        private const val SEND_TIMEOUT_MS = 12000L
+        private const val CONFIRM_MS = 1000L
+        private const val CONFIRM_POLL_MS = 700L
+        private const val CONFIRM_TEXT_TIMEOUT_MS = 5000L
+        private const val CONFIRM_ATTACHMENT_TIMEOUT_MS = 9000L
+        private const val SEND_TIMEOUT_MS = 14000L
+        private const val SEND_ATTACHMENT_TIMEOUT_MS = 26000L
         private const val DELAY_BETWEEN_CONTACTS_MS = 800L
 
         private val SEND_LABELS = listOf(
@@ -541,9 +545,33 @@ class WhatsAppAutomationService : AccessibilityService() {
         }
 
         val message = resolveMessage(j.message, contact)
-        val validAttachments = j.attachments.filter { it.path.isNotEmpty() && File(it.path).exists() }
+        val intent = buildChatIntent(j, pkg, phone, message)
+        intent.setPackage(pkg)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            handleFailure(contact, token)
+            return
+        }
+        mainHandler.postDelayed(
+            {
+                if (token == executionToken && running && !stopped && !paused) {
+                    waitForSendButton(j, contact, attempt, 0L, token)
+                }
+            },
+            SETTLE_MS,
+        )
+    }
 
-        val intent: Intent = when {
+    private fun buildChatIntent(
+        j: WaJob,
+        pkg: String,
+        phone: String,
+        message: String,
+    ): Intent {
+        val validAttachments = j.attachments.filter { it.path.isNotEmpty() && File(it.path).exists() }
+        return when {
             validAttachments.size > 1 -> {
                 val uriList = ArrayList<Uri>()
                 validAttachments.forEach { att ->
@@ -563,6 +591,7 @@ class WhatsAppAutomationService : AccessibilityService() {
                 }
                 Intent(Intent.ACTION_SEND_MULTIPLE).apply {
                     type = commonMime
+                    if (message.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, message)
                     putParcelableArrayListExtra(Intent.EXTRA_STREAM, uriList)
                     val clipData = ClipData.newUri(contentResolver, "attachment_0", uriList.first())
                     for (i in 1 until uriList.size) {
@@ -580,7 +609,7 @@ class WhatsAppAutomationService : AccessibilityService() {
                 grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 Intent(Intent.ACTION_SEND).apply {
                     type = att.mimeType.ifEmpty { "*/*" }
-                    putExtra(Intent.EXTRA_TEXT, message)
+                    if (message.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, message)
                     putExtra(Intent.EXTRA_STREAM, uri)
                     clipData = ClipData.newUri(contentResolver, "attachment", uri)
                     putExtra("jid", "$phone@s.whatsapp.net")
@@ -593,7 +622,7 @@ class WhatsAppAutomationService : AccessibilityService() {
                 grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 Intent(Intent.ACTION_SEND).apply {
                     type = j.attachmentMime
-                    putExtra(Intent.EXTRA_TEXT, message)
+                    if (message.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, message)
                     putExtra(Intent.EXTRA_STREAM, uri)
                     clipData = ClipData.newUri(contentResolver, "attachment", uri)
                     putExtra("jid", "$phone@s.whatsapp.net")
@@ -606,22 +635,6 @@ class WhatsAppAutomationService : AccessibilityService() {
                 Intent(Intent.ACTION_VIEW, Uri.parse(link))
             }
         }
-        intent.setPackage(pkg)
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            startActivity(intent)
-        } catch (_: Exception) {
-            handleFailure(contact, token)
-            return
-        }
-        mainHandler.postDelayed(
-            {
-                if (token == executionToken && running && !stopped && !paused) {
-                    waitForSendButton(j, contact, attempt, 0L, token)
-                }
-            },
-            SETTLE_MS,
-        )
     }
 
     private fun waitForSendButton(
@@ -679,18 +692,18 @@ class WhatsAppAutomationService : AccessibilityService() {
             return
         }
 
-        // 2. Populate input / caption if inside chat
+        // 2. Populate input / caption if inside chat or media composer
         val message = resolveMessage(j.message, contact)
-        val validAttachments = j.attachments.filter { it.path.isNotEmpty() && File(it.path).exists() }
-        if (validAttachments.size > 1 && message.isNotEmpty()) {
+        val hasAttachments = hasJobAttachments(j)
+        if (hasAttachments && message.isNotEmpty()) {
             populateCaptionIfPresent(root, message)
-        } else if (validAttachments.isEmpty() && message.isNotEmpty()) {
+        } else if (!hasAttachments && message.isNotEmpty()) {
             populateChatInputIfEmpty(root, message)
         }
 
-        // 3. Look for send button
+        // 3. Look for enabled send button
         val send = findSendButton(root)
-        if (send != null) {
+        if (send != null && send.isEnabled) {
             val preSendDelay = j.preSendDelaySeconds
             if (preSendDelay > 0) {
                 currentStep = JobStep.PRE_SEND_COUNTDOWN
@@ -701,13 +714,14 @@ class WhatsAppAutomationService : AccessibilityService() {
             return
         }
 
-        // 4. Recovery: If after 2.4s or 4.8s we are still not inside a chat (e.g. stuck on HomeActivity)
-        if ((elapsed == 2400L || elapsed == 4800L) && !isInsideChat(root)) {
+        // 4. Recovery: If after 3.2s or 6.4s we are still not inside a chat/composer (e.g. stuck on HomeActivity)
+        if ((elapsed == 3200L || elapsed == 6400L) && !isInsideChat(root)) {
             dismissSearchModeIfActive(root)
             relaunchChatIntent(j, contact)
         }
 
-        if (elapsed >= SEND_TIMEOUT_MS) {
+        val timeoutMs = if (hasAttachments) SEND_ATTACHMENT_TIMEOUT_MS else SEND_TIMEOUT_MS
+        if (elapsed >= timeoutMs) {
             retryOrFail(j, contact, attempt, token)
         } else {
             mainHandler.postDelayed(
@@ -719,6 +733,13 @@ class WhatsAppAutomationService : AccessibilityService() {
                 POLL_MS,
             )
         }
+    }
+
+    private fun hasJobAttachments(j: WaJob): Boolean {
+        if (j.attachments.any { it.path.isNotEmpty() && File(it.path).exists() }) return true
+        return !j.attachmentPath.isNullOrEmpty() &&
+            !j.attachmentMime.isNullOrEmpty() &&
+            File(j.attachmentPath).exists()
     }
 
     private fun startPreSendCountdown(
@@ -776,17 +797,18 @@ class WhatsAppAutomationService : AccessibilityService() {
             null
         }
 
-        if (send != null) {
+        if (send != null && send.isEnabled) {
             val clicked = performClickOnNearestClickable(send)
             if (!clicked) {
                 retryOrFail(j, contact, attempt, token)
                 return
             }
+            val hasAttachments = hasJobAttachments(j)
             currentStep = JobStep.CONFIRMING_SEND
             mainHandler.postDelayed(
                 {
-                    if (token == executionToken && running && !stopped) {
-                        markSent(contact)
+                    if (token == executionToken && running && !stopped && !paused) {
+                        confirmSendAndVerify(j, contact, attempt, CONFIRM_MS, 0, hasAttachments, token)
                     }
                 },
                 CONFIRM_MS,
@@ -799,6 +821,103 @@ class WhatsAppAutomationService : AccessibilityService() {
                     }
                 },
                 POLL_MS,
+            )
+        }
+    }
+
+    /**
+     * Verifies that WhatsApp actually dispatched the message or closed the media composer
+     * before marking the contact as Sent. Retries the click if the Send button is still
+     * present (e.g. while video preview finishes preparing), and marks Failed if stuck.
+     */
+    private fun confirmSendAndVerify(
+        j: WaJob,
+        contact: WaContact,
+        attempt: Int,
+        confirmElapsed: Long,
+        extraClickRetries: Int,
+        hasAttachments: Boolean,
+        token: Long,
+    ) {
+        if (token != executionToken || !running || stopped || paused) return
+
+        if (isPhoneCallActive()) {
+            pauseJob("Paused: Phone call active")
+            return
+        }
+
+        val root = rootInActiveWindow
+        val rootPkg = root?.packageName?.toString() ?: ""
+
+        if (root != null && isWhatsAppWindow(rootPkg)) {
+            if (detectAndDismissWhatsAppDialog(root)) {
+                handleInvalid(contact, token)
+                return
+            }
+            if (detectAndDismissMediaErrorDialog(root)) {
+                handleFailure(contact, token)
+                return
+            }
+
+            val stillSend = findSendButton(root)
+            val stillCaption = if (hasAttachments) findCaptionInput(root) else null
+
+            // Confirmed dispatched: send button disappeared (and media composer closed for attachments)
+            if (stillSend == null && (!hasAttachments || stillCaption == null)) {
+                markSent(contact)
+                return
+            }
+
+            // If still sitting on composer/chat with Send button visible, tap Send again (up to 2 extra tries)
+            var nextRetries = extraClickRetries
+            if (stillSend != null && stillSend.isEnabled && confirmElapsed >= 1600L && extraClickRetries < 2) {
+                performClickOnNearestClickable(stillSend)
+                nextRetries++
+            }
+
+            val timeoutMs = if (hasAttachments) CONFIRM_ATTACHMENT_TIMEOUT_MS else CONFIRM_TEXT_TIMEOUT_MS
+            if (confirmElapsed >= timeoutMs) {
+                retryOrFail(j, contact, attempt, token)
+                return
+            }
+
+            mainHandler.postDelayed(
+                {
+                    if (token == executionToken && running && !stopped && !paused) {
+                        confirmSendAndVerify(
+                            j,
+                            contact,
+                            attempt,
+                            confirmElapsed + CONFIRM_POLL_MS,
+                            nextRetries,
+                            hasAttachments,
+                            token,
+                        )
+                    }
+                },
+                CONFIRM_POLL_MS,
+            )
+        } else {
+            val timeoutMs = if (hasAttachments) CONFIRM_ATTACHMENT_TIMEOUT_MS else CONFIRM_TEXT_TIMEOUT_MS
+            if (confirmElapsed >= timeoutMs) {
+                retryOrFail(j, contact, attempt, token)
+                return
+            }
+            mainHandler.postDelayed(
+                {
+                    if (token == executionToken && running && !stopped && !paused) {
+                        confirmSendAndVerify(
+                            j,
+                            contact,
+                            attempt,
+                            confirmElapsed + CONFIRM_POLL_MS,
+                            extraClickRetries,
+                            hasAttachments,
+                            token,
+                        )
+                    }
+                },
+                CONFIRM_POLL_MS,
             )
         }
     }
@@ -1033,9 +1152,7 @@ class WhatsAppAutomationService : AccessibilityService() {
             val phone = normalizePhone(contact.phone)
             if (phone.isEmpty()) return
             val message = resolveMessage(j.message, contact)
-            val encoded = Uri.encode(message)
-            val link = "https://api.whatsapp.com/send?phone=$phone&text=$encoded"
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link)).apply {
+            val intent = buildChatIntent(j, pkg, phone, message).apply {
                 setPackage(pkg)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
@@ -1044,7 +1161,43 @@ class WhatsAppAutomationService : AccessibilityService() {
         }
     }
 
-    private fun detectAndDismissWhatsAppDialog(root: AccessibilityNodeInfo): Boolean {
+    private fun detectAndDismissWhatsAppDialog(root: AccessibilityNodeInfo): Boolean =
+        dismissDialogMatchingPhrases(
+            root,
+            listOf(
+                "isn't on whatsapp",
+                "is not on whatsapp",
+                "not on whatsapp",
+                "shared via url is invalid",
+                "url is invalid",
+                "couldn't find contact",
+                "não está no whatsapp",
+                "não é cadastrado",
+                "no está en whatsapp",
+                "pas sur whatsapp",
+                "nicht auf whatsapp",
+            ),
+        )
+
+    private fun detectAndDismissMediaErrorDialog(root: AccessibilityNodeInfo): Boolean =
+        dismissDialogMatchingPhrases(
+            root,
+            listOf(
+                "can't send",
+                "cannot send",
+                "couldn't send",
+                "too large",
+                "file format is not supported",
+                "not supported",
+                "unsupported",
+                "failed to process",
+            ),
+        )
+
+    private fun dismissDialogMatchingPhrases(
+        root: AccessibilityNodeInfo,
+        phrases: List<String>,
+    ): Boolean {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var dialogDetected = false
@@ -1056,18 +1209,7 @@ class WhatsAppAutomationService : AccessibilityService() {
             val text = node.text?.toString()?.lowercase() ?: ""
             val desc = node.contentDescription?.toString()?.lowercase() ?: ""
 
-            if (text.contains("isn't on whatsapp") ||
-                text.contains("is not on whatsapp") ||
-                text.contains("not on whatsapp") ||
-                text.contains("shared via url is invalid") ||
-                text.contains("url is invalid") ||
-                text.contains("couldn't find contact") ||
-                text.contains("não está no whatsapp") ||
-                text.contains("não é cadastrado") ||
-                text.contains("no está en whatsapp") ||
-                text.contains("pas sur whatsapp") ||
-                text.contains("nicht auf whatsapp")
-            ) {
+            if (text.isNotEmpty() && phrases.any { text.contains(it) }) {
                 dialogDetected = true
             }
 
@@ -1178,36 +1320,69 @@ class WhatsAppAutomationService : AccessibilityService() {
     private fun findSendButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
-        var fallback: AccessibilityNodeInfo? = null
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestScore = -1
+
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
-            val vid = node.viewIdResourceName?.lowercase() ?: ""
-            val desc = node.contentDescription?.toString()?.lowercase() ?: ""
-
-            // Exclude voice message / microphone button
-            val isVoice = desc.contains("voice") || desc.contains("mic") ||
-                desc.contains("audio") || desc.contains("record")
-            if (isVoice) {
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
-                }
-                continue
-            }
-
-            if (vid.endsWith("/send") || vid.endsWith("/send_button") || vid.contains("id/send")) {
-                return node
-            }
-            if (desc.isNotEmpty() && SEND_LABELS.any { desc == it || desc.contains(it) }) {
-                return node
-            }
-            if (vid.contains("send") && fallback == null) {
-                fallback = node
-            }
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
+
+            if (!node.isVisibleToUser) continue
+
+            val vid = node.viewIdResourceName?.lowercase() ?: ""
+            val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
+
+            // Exclude voice/mic buttons and non-send media-composer toggles (GIF, HD quality, View Once, caption, etc.)
+            val isExcluded = desc.contains("voice") || desc.contains("mic") ||
+                desc.contains("audio") || desc.contains("record") ||
+                desc.contains("once") || desc.contains("gif") ||
+                desc.contains("quality") || desc.contains("hd") ||
+                vid.contains("view_once") || vid.contains("once") ||
+                vid.contains("gif") || vid.contains("quality") ||
+                vid.contains("caption") || vid.contains("trim") ||
+                vid.contains("crop") || vid.contains("doodle") ||
+                vid.contains("sticker") || vid.contains("count") ||
+                vid.contains("badge") || vid.contains("tooltip") ||
+                vid.contains("hint")
+            if (isExcluded) continue
+
+            val exactSendId = vid.endsWith("/send") ||
+                vid.endsWith("/send_button") ||
+                vid.endsWith("/send_media_btn") ||
+                vid.endsWith("/caption_send")
+            val exactSendDesc = desc.isNotEmpty() && SEND_LABELS.any { desc == it }
+            val fuzzySendDesc = desc.isNotEmpty() && SEND_LABELS.any { desc.contains(it) }
+            val fuzzySendId = vid.contains("id/send")
+            val clickable = isNodeOrParentClickable(node)
+
+            val score = when {
+                exactSendId && node.isEnabled && clickable -> 5
+                exactSendDesc && node.isEnabled && clickable -> 4
+                exactSendId -> 3
+                fuzzySendDesc && node.isEnabled && clickable -> 2
+                fuzzySendId && clickable -> 1
+                else -> -1
+            }
+
+            if (score > bestScore) {
+                bestScore = score
+                bestNode = node
+            }
         }
-        return fallback
+        return bestNode
+    }
+
+    private fun isNodeOrParentClickable(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < 4) {
+            if (current.isClickable) return true
+            current = current.parent
+            depth++
+        }
+        return false
     }
 
     private fun performClickOnNearestClickable(
@@ -1215,8 +1390,8 @@ class WhatsAppAutomationService : AccessibilityService() {
     ): Boolean {
         var current: AccessibilityNodeInfo? = node
         while (current != null) {
-            if (current.isClickable) {
-                return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
             }
             current = current.parent
         }

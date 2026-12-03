@@ -131,6 +131,79 @@ class _BroadcastDetailsWidgetState extends State<BroadcastDetailsWidget> {
     }
   }
 
+  Future<void> _openReusePastMessage() async {
+    await showSelectPastMessageSheet(
+      context,
+      excludeCampaignId: widget.campaignId,
+      onMessageSelected: (campaign) async {
+        final controller = _model.textFieldModel.inputTextController;
+        if (controller == null || !mounted) return;
+        final pickedText = campaign.messageBody;
+        if (pickedText.trim().isEmpty) return;
+
+        var finalText = pickedText;
+        if (controller.text.trim().isNotEmpty) {
+          final mode = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              backgroundColor: FlutterFlowTheme.of(context).secondaryBackground,
+              title: Text(
+                'Use Past Message',
+                style: FlutterFlowTheme.of(context).titleMedium,
+              ),
+              content: Text(
+                'You already have text in your message box. Would you like to replace it or append the message from "${campaign.name}"?',
+                style: FlutterFlowTheme.of(context).bodySmall,
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(
+                    'Cancel',
+                    style: TextStyle(
+                      color: FlutterFlowTheme.of(context).secondaryText,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop('append'),
+                  child: Text(
+                    'Append',
+                    style: TextStyle(
+                      color: FlutterFlowTheme.of(context).primary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop('replace'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: FlutterFlowTheme.of(context).primary,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Replace'),
+                ),
+              ],
+            ),
+          );
+          if (mode == null || !mounted) return;
+          if (mode == 'append') {
+            finalText = '${controller.text.trimRight()}\n\n$pickedText';
+          }
+        }
+
+        controller.value = TextEditingValue(
+          text: finalText,
+          selection: TextSelection.collapsed(offset: finalText.length),
+        );
+        await _autoSaveDraft();
+        if (mounted) {
+          showSnackbar(context, 'Loaded message from "${campaign.name}"');
+        }
+      },
+    );
+  }
+
   Future<void> _loadAttachments() async {
     final campaignId = widget.campaignId;
     if (campaignId == null || campaignId.isEmpty) return;
@@ -330,7 +403,7 @@ class _BroadcastDetailsWidgetState extends State<BroadcastDetailsWidget> {
         }
 
         if (_model.delaySeconds == null) {
-          _model.delaySeconds = broadcastDetailsCampaignsRecord.delaySeconds;
+          _model.delaySeconds = broadcastDetailsCampaignsRecord.delaySeconds.clamp(6, 30);
         }
 
         if (_model.preSendDelaySeconds == null) {
@@ -823,41 +896,117 @@ class _BroadcastDetailsWidgetState extends State<BroadcastDetailsWidget> {
                                             crossAxisAlignment:
                                                 CrossAxisAlignment.stretch,
                                             children: [
-                                              Text(
-                                                'Message Content',
-                                                style: FlutterFlowTheme.of(
-                                                        context)
-                                                    .labelLarge
-                                                    .override(
-                                                      font: GoogleFonts.inter(
-                                                        fontWeight:
-                                                            FlutterFlowTheme.of(
-                                                                    context)
-                                                                .labelLarge
-                                                                .fontWeight,
-                                                        fontStyle:
-                                                            FlutterFlowTheme.of(
-                                                                    context)
-                                                                .labelLarge
-                                                                .fontStyle,
+                                              Row(
+                                                mainAxisSize: MainAxisSize.max,
+                                                mainAxisAlignment:
+                                                    MainAxisAlignment
+                                                        .spaceBetween,
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.center,
+                                                children: [
+                                                  Text(
+                                                    'Message Content',
+                                                    style: FlutterFlowTheme.of(
+                                                            context)
+                                                        .labelLarge
+                                                        .override(
+                                                          font: GoogleFonts.inter(
+                                                            fontWeight:
+                                                                FlutterFlowTheme.of(
+                                                                        context)
+                                                                    .labelLarge
+                                                                    .fontWeight,
+                                                            fontStyle:
+                                                                FlutterFlowTheme.of(
+                                                                        context)
+                                                                    .labelLarge
+                                                                    .fontStyle,
+                                                          ),
+                                                          color:
+                                                              FlutterFlowTheme.of(
+                                                                      context)
+                                                                  .primaryText,
+                                                          letterSpacing: 0.0,
+                                                          fontWeight:
+                                                              FlutterFlowTheme.of(
+                                                                      context)
+                                                                  .labelLarge
+                                                                  .fontWeight,
+                                                          fontStyle:
+                                                              FlutterFlowTheme.of(
+                                                                      context)
+                                                                  .labelLarge
+                                                                  .fontStyle,
+                                                          lineHeight: 1.3,
+                                                        ),
+                                                  ),
+                                                  if (!isCompleted)
+                                                    InkWell(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              16.0),
+                                                      onTap:
+                                                          _openReusePastMessage,
+                                                      child: Container(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .symmetric(
+                                                          horizontal: 10.0,
+                                                          vertical: 5.0,
+                                                        ),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color:
+                                                              FlutterFlowTheme.of(
+                                                                      context)
+                                                                  .primary
+                                                                  .withOpacity(
+                                                                      0.10),
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(
+                                                                      16.0),
+                                                          border: Border.all(
+                                                            color:
+                                                                FlutterFlowTheme.of(
+                                                                        context)
+                                                                    .primary
+                                                                    .withOpacity(
+                                                                        0.30),
+                                                          ),
+                                                        ),
+                                                        child: Row(
+                                                          mainAxisSize:
+                                                              MainAxisSize.min,
+                                                          children: [
+                                                            Icon(
+                                                              Icons
+                                                                  .history_rounded,
+                                                              size: 14.0,
+                                                              color: FlutterFlowTheme.of(
+                                                                      context)
+                                                                  .primary,
+                                                            ),
+                                                            const SizedBox(
+                                                                width: 5.0),
+                                                            Text(
+                                                              'Reuse Past Message',
+                                                              style: GoogleFonts
+                                                                  .inter(
+                                                                color: FlutterFlowTheme.of(
+                                                                        context)
+                                                                    .primary,
+                                                                fontSize: 12.0,
+                                                                fontWeight:
+                                                                    FontWeight
+                                                                        .w600,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
                                                       ),
-                                                      color:
-                                                          FlutterFlowTheme.of(
-                                                                  context)
-                                                              .primaryText,
-                                                      letterSpacing: 0.0,
-                                                      fontWeight:
-                                                          FlutterFlowTheme.of(
-                                                                  context)
-                                                              .labelLarge
-                                                              .fontWeight,
-                                                      fontStyle:
-                                                          FlutterFlowTheme.of(
-                                                                  context)
-                                                              .labelLarge
-                                                              .fontStyle,
-                                                      lineHeight: 1.3,
                                                     ),
+                                                ],
                                               ),
                                               Container(
                                                 decoration: BoxDecoration(
@@ -1501,15 +1650,16 @@ class _BroadcastDetailsWidgetState extends State<BroadcastDetailsWidget> {
                                                         descriptionPresent:
                                                             true,
                                                         valueLabel:
-                                                            '${_model.delaySeconds?.toString() ?? "6"} seconds',
+                                                            '${(_model.delaySeconds ?? 6).clamp(6, 30)} seconds',
                                                         valueLabelPresent: true,
                                                         step: 1.0,
                                                         divisions: 24,
-                                                        valuePercentage: (_model.delaySeconds ?? 6).toDouble(),
+                                                        valuePercentage: (_model.delaySeconds ?? 6).clamp(6, 30).toDouble(),
                                                         min: 6.0,
                                                         max: 30.0,
                                                         onChanged: (val) {
-                                                          _model.delaySeconds = val.round();
+                                                          _model.delaySeconds = val.round().clamp(6, 30);
+                                                          safeSetState(() {});
                                                         },
                                                         color:
                                                             FlutterFlowTheme.of(

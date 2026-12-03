@@ -235,10 +235,11 @@ class _SliderWidgetState extends State<SliderWidget> {
                     inactiveColor: FlutterFlowTheme.of(context).alternate,
                     min: widget!.min,
                     max: widget!.max,
-                    value: _model.sliderValue ??= valueOrDefault<double>(
+                    divisions: widget!.divisions > 0 ? widget!.divisions : null,
+                    value: (_model.sliderValue ??= valueOrDefault<double>(
                       widget!.valuePercentage,
-                      50.0,
-                    ),
+                      widget!.min,
+                    )).clamp(widget!.min, widget!.max),
                     onChanged: (newValue) {
                       newValue = double.parse(newValue.toStringAsFixed(2));
                       safeSetState(() => _model.sliderValue = newValue);
